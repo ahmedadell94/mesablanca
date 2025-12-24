@@ -1,0 +1,113 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "Kinesis firehose"
+
+Parameters:
+  s3bucket: 
+      Type: String
+      Description: Enter S3 BucketName to send data to.
+
+
+#############################################################################
+Outputs:
+  KinesisToS3:
+      Description: The ARN of kineis firehose
+      Value: !GetAtt  KinesisToS3.Arn
+      Export:
+        Name: KinesisToS3
+
+
+#############################################################################
+Resources:
+  kinesisFirehoseRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument:
+          Version: 2012-10-17
+          Statement:
+            - Sid: ''
+              Effect: Allow
+              Principal:
+                Service: firehose.amazonaws.com
+              Action: 'sts:AssumeRole'
+        Path: "/"
+        Policies:
+          - PolicyName: firehose_policy
+            PolicyDocument:
+              Version: 2012-10-17
+              Statement:
+                - Effect: Allow
+                  Action:
+                    - 's3:AbortMultipartUpload'
+                    - 's3:GetBucketLocation'
+                    - 's3:GetObject'
+                    - 's3:ListBucket'
+                    - 's3:ListBucketMultipartUploads'
+                    - 's3:PutObject'
+                  Resource:
+                    - !Join 
+                      - ''
+                      - - 'arn:aws:s3:::'
+                        - !Ref s3bucket
+                    - !Join 
+                      - ''
+                      - - 'arn:aws:s3:::'
+                        - !Ref s3bucket
+                        - '/*'
+                - Effect: Allow
+                  Action: 'logs:PutLogEvents'
+                  Resource: 
+                  - !Join 
+                      - ''
+                      - - 'arn:aws:logs:'
+                        - !Ref 'AWS::Region'
+                        - ':'
+                        - !Ref 'AWS::AccountId'
+                        - ':log-group:/aws/kinesisfirehose/mesablanca-karakal-data'
+                        - ':*'
+
+  KinesisCWLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+     LogGroupName: /aws/kinesisfirehose/mesablanca-karakal-data
+
+  KinesisToS3:
+    Type: AWS::KinesisFirehose::DeliveryStream
+    Properties: 
+      DeliveryStreamType: DirectPut
+      DeliveryStreamName: KinesisToS3
+      ExtendedS3DestinationConfiguration:
+          RoleARN: !GetAtt kinesisFirehoseRole.Arn
+          BucketARN: !Join 
+            - ''
+            - - 'arn:aws:s3:::'
+              - !Ref s3bucket
+          Prefix: 'karakal-data/device=!{partitionKeyFromQuery:device}/year=!{partitionKeyFromQuery:year}/month=!{partitionKeyFromQuery:month}/day=!{partitionKeyFromQuery:day}/'
+          ErrorOutputPrefix: 'karakal-error/'
+          BufferingHints:
+            SizeInMBs: 64
+            IntervalInSeconds: 60
+          CompressionFormat: UNCOMPRESSED
+          EncryptionConfiguration:
+            NoEncryptionConfig: NoEncryption
+          CloudWatchLoggingOptions:
+            Enabled: true
+            LogGroupName: !Ref KinesisCWLogGroup
+            LogStreamName: S3Delivery
+          S3BackupMode: Disabled
+          DynamicPartitioningConfiguration: 
+            Enabled: true
+          ProcessingConfiguration:
+            Enabled: true
+            Processors:
+            - Type: MetadataExtraction
+              Parameters:
+              - ParameterName: MetadataExtractionQuery
+                ParameterValue: "{device:.device_id,year:.timestamp| strptime(\"%Y-%m-%d %H:%M:%S\")| strftime(\"%Y\") ,month:.timestamp| strptime(\"%Y-%m-%d %H:%M:%S\")| strftime(\"%m\"),day:.timestamp| strptime(\"%Y-%m-%d %H:%M:%S\")| strftime(\"%d\")}" 
+              - ParameterName: JsonParsingEngine
+                ParameterValue: JQ-1.6
+            - Type: AppendDelimiterToRecord
+              Parameters:
+              - ParameterName: Delimiter
+                ParameterValue: "\\n"
+
+      
